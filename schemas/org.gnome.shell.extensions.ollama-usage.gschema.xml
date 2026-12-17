@@ -74,6 +74,15 @@
     </key>
 
     <!-- Data -->
+    <key name="chart-range" type="s">
+      <choices>
+        <choice value="billing"/>
+        <choice value="7d"/>
+        <choice value="30d"/>
+      </choices>
+      <default>"billing"</default>
+      <summary>Model chart range</summary>
+    </key>
     <key name="update-interval" type="i">
       <range min="5" max="3600"/>
       <default>60</default>
@@ -81,9 +90,9 @@
     </key>
 
     <!-- Ollama Cloud credentials / fetch -->
-    <key name="ollama-cookie" type="s">
-      <default>""</default>
-      <summary>Ollama Cookie</summary>
+    <key name="key-revision" type="i">
+      <default>0</default>
+      <summary>Bumped when an API key is stored in the keyring</summary>
     </key>
 
     <key name="account-name" type="s">
@@ -93,7 +102,7 @@
 
     <key name="accounts" type="a(sss)">
       <default>[]</default>
-      <summary>Additional accounts (stable ID, display name, session cookie)</summary>
+      <summary>Additional accounts (stable ID, display name, unused)</summary>
     </key>
 
   </schema>

@@ -11,11 +11,16 @@ import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
 import {additionalAccounts, PRIMARY_ACCOUNT} from './accounts.js';
 import {UsageClient} from './client.js';
+import {lookupKey} from './keyring.js';
 import {clampFraction, emptyUsage} from './usage.js';
 
 const MARGIN = 2;
 const CHART_BAR_PX = 160;
 const MIN_BAR_FILL_PX = 2;
+// /api/usage only offers fixed windows; the billing period is rebuilt from the 30d buckets.
+const CHART_MODES = {billing: {range: '30d', billing: true}, '7d': {range: '7d'}, '30d': {range: '30d'}};
+// Ollama buckets and billing periods are UTC days, so label them in UTC.
+const DAY = new Intl.DateTimeFormat(undefined, {day: 'numeric', month: 'short', timeZone: 'UTC'});
 
 const IndicatorDrawingArea = GObject.registerClass(
 class IndicatorDrawingArea extends St.DrawingArea {
@@ -214,7 +219,7 @@ class OllamaIndicator extends PanelMenu.Button {
         this._chartSep = new PopupMenu.PopupSeparatorMenuItem();
         this.menu.addMenuItem(this._chartSep);
 
-        this._chartTitleItem = new PopupMenu.PopupMenuItem(_('Calls per 1% usage'), {reactive: false, can_focus: false});
+        this._chartTitleItem = new PopupMenu.PopupMenuItem(this._chartTitle(), {reactive: false, can_focus: false});
         this._chartTitleItem.actor.add_style_class_name('ollama-cloud-chart-title');
         this.menu.addMenuItem(this._chartTitleItem);
 
@@ -299,10 +304,13 @@ class OllamaIndicator extends PanelMenu.Button {
             );
 
             const refillReset = this._formatReset(data.weeklyResetTs, 'dh');
+            const purchased = data.purchased > 0
+                ? _(' + %s%s purchased').format(data.creditsCurrency, data.purchased.toFixed(2))
+                : '';
             this._sessionItem.label.set_text(
-                refillReset
+                (refillReset
                     ? _('Remaining: %s%s (refills in %s)').format(data.creditsCurrency, remaining, refillReset)
-                    : _('Remaining: %s%s').format(data.creditsCurrency, remaining)
+                    : _('Remaining: %s%s').format(data.creditsCurrency, remaining)) + purchased
             );
         } else {
             const weeklyPct = Math.round(data.weekly * 100);
@@ -327,14 +335,14 @@ class OllamaIndicator extends PanelMenu.Button {
     }
 
     _statusText(data, error) {
-        if (error && data)
-            return _('Refresh failed — showing last successful data');
-        if (error === 'cookie')
-            return _('Set a valid session cookie in Preferences');
+        if (error === 'key')
+            return _('Store your ollama.com API key in the keyring');
         if (error === 'auth')
-            return _('Session expired — update the cookie in Preferences');
+            return _('ollama.com API key rejected — store a new one in the keyring');
         if (error === 'format')
-            return _('No usage data — check your cookie or Ollama plan');
+            return _('No usage data — check your ollama.com API key or plan');
+        if (error === 'network' && data)
+            return _('Refresh failed — showing last successful data');
         if (error)
             return _('Fetch failed — check your connection');
         return data ? _('Last fetch: OK') : _('Not fetched yet');
@@ -354,17 +362,27 @@ class OllamaIndicator extends PanelMenu.Button {
         return _('%dh %dm').format(h, m);
     }
 
+    // Always name the window actually drawn, so a fallback never claims to be the period.
+    _chartTitle() {
+        const since = this._data?.since;
+        const when = since
+            ? `${DAY.format(new Date(since * 1000))} – ${DAY.format(new Date())}`
+            : this._settings.get_string('chart-range') === '7d'
+                ? _('last 7 days')
+                : _('last 30 days');
+        return _('Cost per model: %s (USD)').format(when);
+    }
+
     _renderChart(data) {
         this._chartSection.removeAll();
-        if (!data || !data.models || data.models.length === 0 || data.weekly <= 0) {
+        this._chartTitleItem.label.set_text(this._chartTitle());
+        if (!data || !data.models || data.models.length === 0) {
             this._addEmptyChartRow();
             return;
         }
 
         const rows = data.models.map(m => {
-            const actualPct = m.widthPct * data.weekly;
-            const value = actualPct > 0 ? m.requests / actualPct : 0;
-            return { name: m.name, value };
+            return { name: m.name, value: m.usd, requests: m.requests };
         }).filter(r => Number.isFinite(r.value) && r.value > 0);
         rows.sort((a, b) => b.value - a.value);
 
@@ -418,7 +436,9 @@ class OllamaIndicator extends PanelMenu.Button {
         });
         bar.add_child(fill);
 
-        const valueLabel = new St.Label({ text: this._formatCount(row.value) });
+        const valueLabel = new St.Label({
+            text: _('$%s · %s req').format(row.value.toFixed(2), this._formatCount(row.requests ?? 0)),
+        });
         valueLabel.add_style_class_name('ollama-cloud-chart-value');
         valueLabel.y_align = Clutter.ActorAlign.CENTER;
 
@@ -447,29 +467,39 @@ export default class OllamaCloudExtension extends Extension {
     enable() {
         this._settings = this.getSettings();
         this._accounts = new Map();
+        this._generation = 0;
         this._settingsHandlers = [
-            'accounts', 'ollama-cookie', 'account-name',
-            'panel-position', 'panel-index',
+            'accounts', 'account-name', 'key-revision',
+            'panel-position', 'panel-index', 'chart-range',
         ].map(key => this._settings.connect(`changed::${key}`, () => this._syncAccounts()));
         this._syncAccounts();
     }
 
-    _syncAccounts() {
+    async _syncAccounts() {
+        const generation = ++this._generation;
+        const mode = this._settings.get_string('chart-range');
+        const chart = CHART_MODES[mode] ?? {range: '30d'};
         const definitions = [
             {
                 id: PRIMARY_ACCOUNT,
                 name: this._settings.get_string('account-name').trim() || _('Primary account'),
-                cookie: this._settings.get_string('ollama-cookie'),
             },
             ...additionalAccounts(this._settings.get_value('accounts').deep_unpack())
-                .map((account, index) => ({...account, name: account.name || _('Account %d').format(index + 2)})),
+                .map((account, index) => ({id: account.id, name: account.name || _('Account %d').format(index + 2)})),
         ];
-        // Preserve caches on layout edits; replace clients on credential edits.
+        const keys = await Promise.all(definitions.map(definition => lookupKey(definition.id)));
+        // A newer reconcile owns the accounts once it starts; this one must not undo it.
+        if (!this._accounts || generation !== this._generation)
+            return;
+        definitions.forEach((definition, index) => {
+            definition.key = keys[index];
+        });
+        // Preserve caches on layout edits; replace clients on credential or chart mode edits.
         for (const account of this._accounts.values()) {
             account.indicator?.destroy();
             account.indicator = null;
             const next = definitions.find(definition => definition.id === account.id);
-            if (!next || next.cookie !== account.cookie) {
+            if (!next || next.key !== account.key || account.mode !== mode) {
                 account.client.destroy();
                 this._accounts.delete(account.id);
             }
@@ -478,10 +508,10 @@ export default class OllamaCloudExtension extends Extension {
             let account = this._accounts.get(definition.id);
             const isNew = !account;
             if (isNew) {
-                account = {...definition, indicator: null};
-                account.client = new UsageClient(account.cookie, (data, error) => {
+                account = {...definition, indicator: null, mode};
+                account.client = new UsageClient(account.key, (data, error) => {
                     account.indicator?.updateMenu(data, error);
-                });
+                }, {range: chart.range, billing: chart.billing});
                 this._accounts.set(account.id, account);
             }
             account.name = definition.name;
