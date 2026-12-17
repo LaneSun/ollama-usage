@@ -74,6 +74,15 @@
     </key>
 
     <!-- Data -->
+    <key name="chart-range" type="s">
+      <choices>
+        <choice value="billing"/>
+        <choice value="7d"/>
+        <choice value="30d"/>
+      </choices>
+      <default>"billing"</default>
+      <summary>Model chart range</summary>
+    </key>
     <key name="update-interval" type="i">
       <range min="5" max="3600"/>
       <default>60</default>

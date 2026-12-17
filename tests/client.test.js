@@ -27,7 +27,19 @@ async function until(predicate, message, timeout = 7000) {
 }
 
 const legacy = '{"included":{"session":{"remaining_percent":75,"resets_at":"2026-11-11T15:00:00Z"},"weekly":{"remaining_percent":75,"resets_at":"2026-11-15T00:00:00Z"}},"purchased":{"balance_usd":0}}';
-const credits = '{"included":{"balance_usd":57.67,"allowance_usd":60,"period":{"until":"2026-12-01T00:00:00Z"}},"purchased":{"balance_usd":0}}';
+const credits = '{"included":{"balance_usd":57.67,"allowance_usd":60,"period":{"from":"2026-11-21T00:00:00Z","until":"2026-12-01T00:00:00Z"}},"purchased":{"balance_usd":0}}';
+// Two buckets: one before the billing period above, one inside it.
+const usageWindow = JSON.stringify({
+    range: '30d', from: '2026-11-17T00:00:00Z', until: '2026-12-01T00:00:00Z',
+    totals: {request_count: 9, usage_usd: 9, groups: [
+        {model: 'before', request_count: 5, usage_usd: 5},
+        {model: 'inside', request_count: 4, usage_usd: 4},
+    ]},
+    buckets: [
+        {from: '2026-11-18T00:00:00Z', groups: [{model: 'before', request_count: 5, usage_usd: 5}]},
+        {from: '2026-11-21T00:00:00Z', groups: [{model: 'inside', request_count: 4, usage_usd: 4}]},
+    ],
+});
 const server = new Soup.Server();
 const requests = new Map();
 const clients = [];
@@ -47,6 +59,11 @@ server.add_handler(null, (_server, message, path) => {
     if (path === '/format') {
         message.set_status(200, null);
         message.set_response('text/html', Soup.MemoryUse.COPY, '<h1>Sign in</h1>');
+        return;
+    }
+    if (path === '/usage') {
+        message.set_status(200, null);
+        message.set_response('application/json', Soup.MemoryUse.COPY, usageWindow);
         return;
     }
     if (path === '/watchdog' && requests.get(key) === 1) {
@@ -130,6 +147,20 @@ async function run() {
         'watchdog failure must retry once and publish a fresh success');
     assert(requests.get('/watchdog:watchdog') === 2, 'cancelled callbacks must not spawn duplicate retries');
     print('PASS: watchdog cancellation and recovery without duplicate requests');
+
+    const reportUrl = base + '/usage';
+    const billing = client('b', '/settings', {reportUrl, billing: true});
+    const rolling = client('b', '/settings', {reportUrl});
+    billing.instance.refresh();
+    rolling.instance.refresh();
+    await until(() => billing.instance.data?.since && rolling.instance.data?.models.length, 'model breakdowns');
+    assert(billing.instance.data.models.map(m => m.name).join() === 'inside',
+        'billing mode sums only the buckets inside the period');
+    assert(rolling.instance.data.models.map(m => m.name).sort().join() === 'before,inside',
+        'rolling modes keep the whole window');
+    assert(billing.instance.data.since === Date.parse('2026-11-21T00:00:00Z') / 1000, 'billing mode reports the period start');
+    assert(rolling.instance.data.since === null, 'rolling modes report no period');
+    print('PASS: billing period and rolling windows select different buckets');
 }
 
 const loop = new GLib.MainLoop(null, false);

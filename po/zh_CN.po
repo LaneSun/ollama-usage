@@ -208,8 +208,26 @@ msgstr "监测多个 Ollama Cloud 账号的使用量，支持月度额度和旧�
 msgid "ollama.com API key"
 msgstr "ollama.com API 密钥"
 
-msgid "Cost per model (7 days, USD)"
-msgstr "各模型费用（7 天，美元）"
+msgid "Cost per model: %s (USD)"
+msgstr "各模型费用：%s（美元）"
+
+msgid "last 7 days"
+msgstr "最近 7 天"
+
+msgid "last 30 days"
+msgstr "最近 30 天"
+
+msgid "Model chart range"
+msgstr "模型图表时间范围"
+
+msgid "Billing period"
+msgstr "账单周期"
+
+msgid "Last 7 days"
+msgstr "最近 7 天"
+
+msgid "Last 30 days"
+msgstr "最近 30 天"
 
 msgid " + %s%s purchased"
 msgstr " + %s%s 已购"

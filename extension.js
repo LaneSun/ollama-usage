@@ -17,6 +17,10 @@ import {clampFraction, emptyUsage} from './usage.js';
 const MARGIN = 2;
 const CHART_BAR_PX = 160;
 const MIN_BAR_FILL_PX = 2;
+// /api/usage only offers fixed windows; the billing period is rebuilt from the 30d buckets.
+const CHART_MODES = {billing: {range: '30d', billing: true}, '7d': {range: '7d'}, '30d': {range: '30d'}};
+// Ollama buckets and billing periods are UTC days, so label them in UTC.
+const DAY = new Intl.DateTimeFormat(undefined, {day: 'numeric', month: 'short', timeZone: 'UTC'});
 
 const IndicatorDrawingArea = GObject.registerClass(
 class IndicatorDrawingArea extends St.DrawingArea {
@@ -215,7 +219,7 @@ class OllamaIndicator extends PanelMenu.Button {
         this._chartSep = new PopupMenu.PopupSeparatorMenuItem();
         this.menu.addMenuItem(this._chartSep);
 
-        this._chartTitleItem = new PopupMenu.PopupMenuItem(_('Cost per model (7 days, USD)'), {reactive: false, can_focus: false});
+        this._chartTitleItem = new PopupMenu.PopupMenuItem(this._chartTitle(), {reactive: false, can_focus: false});
         this._chartTitleItem.actor.add_style_class_name('ollama-cloud-chart-title');
         this.menu.addMenuItem(this._chartTitleItem);
 
@@ -358,8 +362,20 @@ class OllamaIndicator extends PanelMenu.Button {
         return _('%dh %dm').format(h, m);
     }
 
+    // Always name the window actually drawn, so a fallback never claims to be the period.
+    _chartTitle() {
+        const since = this._data?.since;
+        const when = since
+            ? `${DAY.format(new Date(since * 1000))} – ${DAY.format(new Date())}`
+            : this._settings.get_string('chart-range') === '7d'
+                ? _('last 7 days')
+                : _('last 30 days');
+        return _('Cost per model: %s (USD)').format(when);
+    }
+
     _renderChart(data) {
         this._chartSection.removeAll();
+        this._chartTitleItem.label.set_text(this._chartTitle());
         if (!data || !data.models || data.models.length === 0) {
             this._addEmptyChartRow();
             return;
@@ -451,14 +467,18 @@ export default class OllamaCloudExtension extends Extension {
     enable() {
         this._settings = this.getSettings();
         this._accounts = new Map();
+        this._generation = 0;
         this._settingsHandlers = [
             'accounts', 'account-name', 'key-revision',
-            'panel-position', 'panel-index',
+            'panel-position', 'panel-index', 'chart-range',
         ].map(key => this._settings.connect(`changed::${key}`, () => this._syncAccounts()));
         this._syncAccounts();
     }
 
     async _syncAccounts() {
+        const generation = ++this._generation;
+        const mode = this._settings.get_string('chart-range');
+        const chart = CHART_MODES[mode] ?? {range: '30d'};
         const definitions = [
             {
                 id: PRIMARY_ACCOUNT,
@@ -468,17 +488,18 @@ export default class OllamaCloudExtension extends Extension {
                 .map((account, index) => ({id: account.id, name: account.name || _('Account %d').format(index + 2)})),
         ];
         const keys = await Promise.all(definitions.map(definition => lookupKey(definition.id)));
-        if (!this._accounts)
+        // A newer reconcile owns the accounts once it starts; this one must not undo it.
+        if (!this._accounts || generation !== this._generation)
             return;
         definitions.forEach((definition, index) => {
             definition.key = keys[index];
         });
-        // Preserve caches on layout edits; replace clients on credential edits.
+        // Preserve caches on layout edits; replace clients on credential or chart mode edits.
         for (const account of this._accounts.values()) {
             account.indicator?.destroy();
             account.indicator = null;
             const next = definitions.find(definition => definition.id === account.id);
-            if (!next || next.key !== account.key) {
+            if (!next || next.key !== account.key || account.mode !== mode) {
                 account.client.destroy();
                 this._accounts.delete(account.id);
             }
@@ -487,10 +508,10 @@ export default class OllamaCloudExtension extends Extension {
             let account = this._accounts.get(definition.id);
             const isNew = !account;
             if (isNew) {
-                account = {...definition, indicator: null};
+                account = {...definition, indicator: null, mode};
                 account.client = new UsageClient(account.key, (data, error) => {
                     account.indicator?.updateMenu(data, error);
-                });
+                }, {range: chart.range, billing: chart.billing});
                 this._accounts.set(account.id, account);
             }
             account.name = definition.name;

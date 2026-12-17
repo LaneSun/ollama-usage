@@ -107,6 +107,8 @@ export default class OllamaCloudPreferences extends ExtensionPreferences {
         const dataGroup = new Adw.PreferencesGroup({
             title: _('Data'),
         });
+        dataGroup.add(this._createComboRow(settings, 'chart-range', _('Model chart range'),
+            [_('Billing period'), _('Last 7 days'), _('Last 30 days')], ['billing', '7d', '30d']));
         dataGroup.add(this._createSpinRow(settings, 'update-interval', _('Update Interval (seconds)'), 5, 3600, 1, 'int'));
         page.add(dataGroup);
 

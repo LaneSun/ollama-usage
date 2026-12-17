@@ -5,12 +5,13 @@ import Soup from 'gi://Soup';
 import {parseBalance, parseUsage} from './api.js';
 
 const BALANCE_URL = 'https://ollama.com/api/balance';
-const USAGE_URL = 'https://ollama.com/api/usage?range=7d&group_by=model';
+const usageUrl = range => `https://ollama.com/api/usage?range=${range}&group_by=model`;
 
 // One instance owns one account's connection, cache, requests and timers.
 export class UsageClient {
-    constructor(key, onUpdate, {url = BALANCE_URL, watchdogSeconds = 35, reportUrl = url === BALANCE_URL ? USAGE_URL : null} = {}) {
-        this._reportUrl = reportUrl;
+    constructor(key, onUpdate, {url = BALANCE_URL, watchdogSeconds = 35, range = '30d', billing = false, reportUrl = null} = {}) {
+        this._reportUrl = reportUrl ?? (url === BALANCE_URL ? usageUrl(range) : null);
+        this._billing = billing;
         this._key = (key ?? '').trim();
         this._onUpdate = onUpdate;
         this._url = url;
@@ -88,6 +89,7 @@ export class UsageClient {
                     }
                     if (data) {
                         data.models = this.data?.models ?? [];
+                        data.since = this.data?.since ?? null;
                         this._publish(data, null);
                         this._fetchModels(data);
                     }
@@ -113,7 +115,7 @@ export class UsageClient {
                 const bytes = session.send_and_read_finish(result);
                 if (this._destroyed || message.get_status() !== 200 || this.data !== data)
                     return;
-                Object.assign(data, parseUsage(JSON.parse(new TextDecoder().decode(bytes.get_data()))));
+                Object.assign(data, parseUsage(JSON.parse(new TextDecoder().decode(bytes.get_data())), this._billing ? data.periodStartTs : null));
                 this._onUpdate(this.data, this.error);
             } catch {
                 // Keep the data without a breakdown.
